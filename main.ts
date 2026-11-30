@@ -10,7 +10,9 @@
 // the dip entry makes +$6.24 (grade-local, process driver).
 //
 //   - Entry: the whole equity on the first batch (after warm-up) whose close is
-//     0.5% below the 240-bar SMA (a dip, not a local high).
+//     0.5% below the 240-bar SMA (a dip, not a local high). Fallback: if no dip
+//     has come after 1,200 tradeable batches, buy anyway, so the entry always
+//     makes at least one trade even in a strong uptrend that never dips.
 //   - Trailing stop: while holding, track the highest close since entry; exit if
 //     a close falls 3% below it.
 //   - Hard stop: exit if the position is worth 5% under its cost.
@@ -34,6 +36,8 @@ const MAX_SLIPPAGE_BPS = 100;
 const SMA_BARS = 240;
 /** Buy only when close is this far below the SMA (a dip). */
 const DIP_BPS = 50;
+/** Fallback: buy anyway after this many tradeable batches with no dip. */
+const FALLBACK_BATCHES = 1200;
 /** Recent closes, oldest first, for the SMA. */
 const closes: number[] = [];
 
@@ -41,10 +45,13 @@ const closes: number[] = [];
 let peak: number | null = null;
 /** True once the bot has bought (so it does not buy twice without an exit between). */
 let bought = false;
+/** Tradeable batches seen since warm-up ended. */
+let batches = 0;
 
 await runBars({
   onBatch(state, batch) {
     if (state.warmingUp) return [];
+    batches++;
     const { caps, fees } = state.hello;
     const symbol = state.hello.symbols[0].symbol;
     const bar = batch.bars.find((b) => b.symbol === symbol);
@@ -62,8 +69,9 @@ await runBars({
       bought = true;
       return buyOrder(state, symbol);
     }
-    // First entry: buy only on a dip below the 240-bar SMA (not at a local high).
-    if (held === undefined && !bought && dip) {
+    // First entry: buy on a dip below the 240-bar SMA; if no dip has come after
+    // 1,200 tradeable batches, buy anyway so the entry makes at least one trade.
+    if (held === undefined && !bought && (dip || batches >= FALLBACK_BATCHES)) {
       peak = close;
       bought = true;
       return buyOrder(state, symbol);
