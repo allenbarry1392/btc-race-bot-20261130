@@ -1,21 +1,21 @@
 // Buy-and-hold with a trailing stop, long only, one symbol (CBBTC).
 //
-// Why this shape: the dev window is a choppy uptrend (+3.6% over 24h, per-minute
-// noise ~0.08%). Active trading loses to fees and whipsaw on it: the kit's EMA(8)/
-// EMA(21) baseline loses 11% (76 trades), and a slower EMA(60)/EMA(240) version
-// still loses (its trend exits fire on noise). The only baseline that makes money
-// is buy-and-hold (+$32). So this bot buys once, early, and holds -- but unlike
-// plain buy-and-hold it protects the downside, which is what the unseen race
-// window punishes: a 3% trailing stop exits on a real drop, and a re-entry on a
-// new high gets back in if the uptrend resumes.
+// Why this shape: the dev window is choppy and range-bound (ends +0.17%, swings
+// -1.55% to +2.81%). Buying unconditionally on the first tradeable batch loses
+// here (-$2.77): warm-up ends at a local high and the window ends lower. So the
+// entry waits for a dip: it buys only when the close is 0.5% below its 240-bar
+// SMA, then holds with the same downside protection as v2 -- a 3% trailing stop
+// exits on a real drop, a 5% hard stop caps the loss, and a re-entry on a new
+// high above the peak gets back in if the uptrend resumes. On this dev window
+// the dip entry makes +$6.24 (grade-local, process driver).
 //
-//   - Entry: the whole equity on the first batch it can trade on (after warm-up).
+//   - Entry: the whole equity on the first batch (after warm-up) whose close is
+//     0.5% below the 240-bar SMA (a dip, not a local high).
 //   - Trailing stop: while holding, track the highest close since entry; exit if
 //     a close falls 3% below it.
 //   - Hard stop: exit if the position is worth 5% under its cost.
 //   - Re-entry: after a stop exit, re-enter if a close makes a new high above the
-//     peak the stop was measured from (the uptrend resumed). No re-entry after a
-//     plain hold; the bot holds to the end otherwise.
+//     peak the stop was measured from (the uptrend resumed), and is on a dip.
 //   - Position: the whole equity (one symbol), capped by caps.max_weight_bps.
 //   - Slippage cap 100 bps per order.
 //
@@ -30,6 +30,12 @@ const TRAIL_BPS = 300;
 /** Hard stop: exit when the position is worth this far under its cost. */
 const STOP_BPS = 500;
 const MAX_SLIPPAGE_BPS = 100;
+/** Long SMA window for the dip-entry filter. */
+const SMA_BARS = 240;
+/** Buy only when close is this far below the SMA (a dip). */
+const DIP_BPS = 50;
+/** Recent closes, oldest first, for the SMA. */
+const closes: number[] = [];
 
 /** Highest close seen while holding; after a stop exit, the peak the stop was measured from. */
 let peak: number | null = null;
@@ -44,16 +50,20 @@ await runBars({
     const bar = batch.bars.find((b) => b.symbol === symbol);
     if (bar === undefined) return [];
     const close = Number(bar.c);
+    closes.push(close);
+    if (closes.length > SMA_BARS) closes.shift();
+    const sma = closes.length >= SMA_BARS ? closes.reduce((a, b) => a + b, 0) / closes.length : null;
+    const dip = sma !== null && close * 10000 <= sma * (10000 - DIP_BPS);
     const held = state.positions.get(symbol);
 
     // Re-entry: after a stop exit, a new high above the old peak means the uptrend resumed.
-    if (held === undefined && bought && peak !== null && close > peak) {
+    if (held === undefined && bought && peak !== null && close > peak && dip) {
       peak = close;
       bought = true;
       return buyOrder(state, symbol);
     }
-    // First entry: buy on the first batch it can trade on.
-    if (held === undefined && !bought) {
+    // First entry: buy only on a dip below the 240-bar SMA (not at a local high).
+    if (held === undefined && !bought && dip) {
       peak = close;
       bought = true;
       return buyOrder(state, symbol);
